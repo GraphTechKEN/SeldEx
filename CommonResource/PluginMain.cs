@@ -342,84 +342,146 @@ namespace SeldEX
         /// <summary>
         /// シリアル出力エディタの起動
         /// </summary>
-        private void SerialOutputExEdit_Open(object sender, EventArgs e)
+        private async void SerialOutputExEdit_Open(object sender, EventArgs e)
         {
-            // EXEファイルのパス
-            string processPath = editorPath;
-
-            // プロセスを起動
-            System.Diagnostics.Process process = System.Diagnostics.Process.Start(processPath);
-
-            if (!flgScenarioOpened)
+            System.Diagnostics.Process process;
+            try
             {
+                process = System.Diagnostics.Process.Start(editorPath);
+            }
+            catch (Exception ex)
+            {
+                MessageShow($"エディタを起動できません: {ex.Message}");
+                return;
+            }
 
-                // 少し待つ (起動完了を待つ)
-                System.Threading.Thread.Sleep(100);
+            //シナリオ読込中、または設定ファイルがないときは自動読込しない
+            if (flgScenarioOpened || process == null || string.IsNullOrEmpty(xmlpath) || !File.Exists(xmlpath))
+            {
+                return;
+            }
 
+            try
+            {
+                AutomationElement root = AutomationElement.RootElement;
+                Condition nameCond = new PropertyCondition(AutomationElement.NameProperty, "BVEシリアル出力設定");
+
+                //1.エディタのウィンドウを待つ(起動済みの別インスタンスを拾わないよう、起動したプロセスのウィンドウを優先)
+                int pid = process.Id;
+                AutomationElement targetWindow = await WaitFindAsync(() =>
+                {
+                    bool exited = false;
+                    try { exited = process.HasExited; } catch { }
+                    if (!exited)
+                    {
+                        return root.FindFirst(TreeScope.Children, new AndCondition(nameCond,
+                            new PropertyCondition(AutomationElement.ProcessIdProperty, pid)));
+                    }
+                    //起動直後に終了する(既存のエディタへ引き継ぐ)場合は名前だけで探す
+                    return root.FindFirst(TreeScope.Children, nameCond);
+                }, 8000);
+                if (targetWindow == null)
+                {
+                    return;
+                }
+
+                //2.「読込(L)」ボタン(エディタのウィンドウ内だけを探す)
+                Condition buttonCond = new PropertyCondition(AutomationElement.NameProperty, "読込(L)");
+                AutomationElement button = await WaitFindAsync(() => targetWindow.FindFirst(TreeScope.Descendants, buttonCond), 5000);
+                if (button == null)
+                {
+                    return;
+                }
+
+                //モーダルダイアログを開くボタンのInvokeは、ダイアログが閉じるまで戻らないことがあるため待たない
+                InvokePattern openInvoke = (InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern);
+                Task invokeTask = Task.Run(() =>
+                {
+                    try { openInvoke.Invoke(); } catch { }
+                });
+
+                //3.「設定ファイルを開く」ダイアログを待つ
+                Condition dirCond = new PropertyCondition(AutomationElement.NameProperty, "設定ファイルを開く");
+                AutomationElement dialog = await WaitFindAsync(() =>
+                    targetWindow.FindFirst(TreeScope.Descendants, dirCond)
+                    ?? root.FindFirst(TreeScope.Children, new AndCondition(dirCond,
+                        new PropertyCondition(AutomationElement.ProcessIdProperty, targetWindow.Current.ProcessId))), 5000);
+                if (dialog == null)
+                {
+                    return;
+                }
+
+                //4.ファイル名欄(AutomationId 1148)へ直接設定し、「開く」(AutomationId 1)を押す
+                bool done = false;
                 try
                 {
-                    // UI Automationの開始
-                    AutomationElement rootElement = AutomationElement.RootElement;
-                    Condition condition = new PropertyCondition(AutomationElement.NameProperty, "BVEシリアル出力設定"); // ウィンドウタイトルで検索
-                    AutomationElement targetWindow = rootElement.FindFirst(TreeScope.Children, condition);
-
-                    if (targetWindow != null)
+                    AutomationElement edit = await WaitFindAsync(() => dialog.FindFirst(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+                        new PropertyCondition(AutomationElement.AutomationIdProperty, "1148"))), 3000);
+                    AutomationElement ok = dialog.FindFirst(TreeScope.Descendants, new AndCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                        new PropertyCondition(AutomationElement.AutomationIdProperty, "1")));
+                    if (edit != null && ok != null)
                     {
-                        // ボタンの検索
-                        Condition buttonCondition = new PropertyCondition(AutomationElement.NameProperty, "読込(L)");
-                        AutomationElement button = rootElement.FindFirst(TreeScope.Descendants, buttonCondition);
-
-                        if (button != null)
+                        ((ValuePattern)edit.GetCurrentPattern(ValuePattern.Pattern)).SetValue(xmlpath);
+                        InvokePattern okInvoke = (InvokePattern)ok.GetCurrentPattern(InvokePattern.Pattern);
+                        await Task.Delay(100);
+                        await Task.Run(() =>
                         {
-                            // ボタンをクリック
-                            InvokePattern invokePattern = (InvokePattern)button.GetCurrentPattern(InvokePattern.Pattern);
-                            invokePattern.Invoke();
-
-                            // ディレクトリの検索 
-                            Condition dirCondition = new PropertyCondition(AutomationElement.NameProperty, "設定ファイルを開く");
-                            AutomationElement directory = targetWindow.FindFirst(TreeScope.Descendants, dirCondition);
-                            if (directory != null)
-                            {
-                                Assembly myAssembly = Assembly.GetEntryAssembly();
-                                string path = myAssembly.Location;
-                                String dir = Path.GetDirectoryName(path);
-                                if (File.Exists(xmlpath))
-                                {
-                                    Clipboard.SetText(xmlpath);
-                                    SendKeys.Send("^v");
-                                    System.Threading.Thread.Sleep(500);
-                                    SendKeys.Send("{ENTER}");
-                                }
-                            }
-                            /*else
-                            {
-                                MessageBox.Show("ウィンドウなし");
-                            }*/
-
-
-                        }
-                        /*else
-                        {
-                            MessageBox.Show("ボタンが見つかりません。");
-                        }*/
+                            try { okInvoke.Invoke(); } catch { }
+                        });
+                        done = true;
                     }
-                    /*else
-                    {
-                        MessageBox.Show("ウィンドウが見つかりません。");
-                    }*/
                 }
-                catch (Exception ex)
+                catch
                 {
-                    MessageShow($"エラーが発生しました: {ex.Message}");
+                    done = false;
                 }
-                finally
+
+                //5.直接設定できなかったときだけ、従来のクリップボード+キー送信
+                if (!done)
                 {
-                    // プロセスを終了
-                    /*if (process != null && !process.HasExited)
-                    {
-                        process.Kill();
-                    }*/
+                    await Task.Delay(300);
+                    Clipboard.SetText(xmlpath);
+                    SendKeys.Send("^v");
+                    await Task.Delay(500);
+                    SendKeys.Send("{ENTER}");
                 }
+            }
+            catch (Exception ex)
+            {
+                MessageShow($"エラーが発生しました: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// UI Automationの要素を、見つかるかタイムアウトするまで待つ
+        /// </summary>
+        private static async Task<AutomationElement> WaitFindAsync(Func<AutomationElement> finder, int timeoutMs)
+        {
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            while (true)
+            {
+                AutomationElement element = null;
+                try
+                {
+                    element = await Task.Run(finder);
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+                catch (InvalidOperationException)
+                {
+                }
+                if (element != null)
+                {
+                    return element;
+                }
+                if (sw.ElapsedMilliseconds > timeoutMs)
+                {
+                    return null;
+                }
+                await Task.Delay(100);
             }
         }
 
@@ -1286,7 +1348,17 @@ namespace SeldEX
         {
             if (Debug)
             {
-                Console.Write(command + "\r\n");
+                try
+                {
+                    Console.Write(command + "\r\n");
+                }
+                catch (IOException)
+                {
+                    //コンソールを閉じた直後などでハンドルが無効な場合は出力を捨てる
+                }
+                catch (ObjectDisposedException)
+                {
+                }
             }
         }
         internal void SerialWrite(SerialPort sp, string command, string debug_command)
