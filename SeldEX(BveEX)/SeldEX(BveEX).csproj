@@ -169,7 +169,7 @@
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
   <PropertyGroup>
     <PostBuildEvent>xcopy /Y "$(TargetPath)" "C:\Users\Public\Documents\BveEx\2.0\Extensions\"
-mkdir /C /E /H "$(TargetPath)" "$(SolutionDir)..\BveEx\2.0\Extensions\"
+if not exist "$(SolutionDir)..\BveEx\2.0\Extensions\" mkdir "$(SolutionDir)..\BveEx\2.0\Extensions\"
 xcopy /Y "$(TargetPath)" "$(SolutionDir)..\BveEx\2.0\Extensions\"</PostBuildEvent>
   </PropertyGroup>
   <PropertyGroup>
